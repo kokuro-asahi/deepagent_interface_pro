@@ -32,7 +32,13 @@ class DaytonaSandboxBackend(BaseSandbox):
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         effective_timeout = timeout if timeout is not None else self._default_timeout
-        return self._execute_via_session_logs(command, timeout=effective_timeout)
+        try:
+            return self._execute_via_session_logs(command, timeout=effective_timeout)
+        except Exception as exc:
+            if not _looks_like_stopped_sandbox_error(exc):
+                raise
+            self._sandbox = ensure_sandbox_started(self._sandbox, force=True)
+            return self._execute_via_session_logs(command, timeout=effective_timeout)
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         responses: list[FileDownloadResponse] = []
@@ -104,3 +110,51 @@ class DaytonaSandboxBackend(BaseSandbox):
         if callable(self._sync_polling_interval):
             return self._sync_polling_interval(elapsed)
         return self._sync_polling_interval
+
+
+def ensure_sandbox_started(sandbox: Any, *, force: bool = False) -> Any:
+    """Best-effort Daytona wakeup for thread-bound sandboxes."""
+    status = _sandbox_status(sandbox)
+    if status in {"started", "running", "active", "ready"}:
+        return sandbox
+
+    if force or status in {"stopped", "paused", "suspended", "sleeping", "idle"}:
+        return _call_first_available(sandbox, ("start", "resume")) or sandbox
+
+    return sandbox
+
+
+def _call_first_available(sandbox: Any, method_names: tuple[str, ...]) -> Any | None:
+    for method_name in method_names:
+        method = getattr(sandbox, method_name, None)
+        if not callable(method):
+            continue
+        result = method()
+        return result or sandbox
+    return None
+
+
+def _sandbox_status(sandbox: Any) -> str:
+    for attr_name in ("status", "state", "lifecycle_state", "lifecycleState"):
+        value = getattr(sandbox, attr_name, None)
+        if value is None:
+            continue
+        if callable(value):
+            value = value()
+        raw_value = getattr(value, "value", value)
+        return str(raw_value).strip().lower()
+    return ""
+
+
+def _looks_like_stopped_sandbox_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return any(
+        fragment in message
+        for fragment in (
+            "is the sandbox started",
+            "no ip address found",
+            "failed to resolve container ip",
+            "sandbox is not started",
+            "sandbox not started",
+        )
+    )

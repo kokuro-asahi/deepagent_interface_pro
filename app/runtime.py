@@ -167,13 +167,19 @@ class AgentRuntime:
 
         sandbox_ref = record.get("daytona_sandbox_id") or record.get("daytona_sandbox_name")
         try:
-            return self.daytona_client().get(sandbox_ref)
+            sandbox = self.daytona_client().get(sandbox_ref)
+            return self.ensure_daytona_sandbox_started(sandbox)
         except Exception as exc:
             raise AppError(
                 ErrorCode.SANDBOX_NOT_FOUND,
                 "当前线程绑定的 Daytona 沙盒已不存在或不可访问，可能已被自动删除；请清空上下文或开启新线程后重试。",
                 retryable=False,
             ) from exc
+
+    def ensure_daytona_sandbox_started(self, sandbox: Any) -> Any:
+        from app.daytona_backend import ensure_sandbox_started
+
+        return ensure_sandbox_started(sandbox)
 
     def daytona_sandbox_metadata(self, sandbox: Any) -> dict[str, str | None]:
         sandbox_id = str(getattr(sandbox, "id", "") or getattr(sandbox, "name", "") or "")
