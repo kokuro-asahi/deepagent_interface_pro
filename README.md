@@ -35,6 +35,16 @@ uvicorn app.main:app --reload
 Set `BOCHA_API_KEY` to enable the `bocha_search` web search tool.
 Set `AGENT_FILESYSTEM_ROOT` to the root directory DeepAgents can read for skill files, and `AGENT_SKILLS_PATHS` to a comma-separated list of skill source directories relative to that root. The default is `skills`.
 
+Set `AGENT_BACKEND_PROVIDER=daytona` and `DAYTONA_API_KEY` to run DeepAgents filesystem and `execute`
+tools inside Daytona sandboxes. The application still stores API-facing runs/messages and LangGraph
+checkpoints in PostgreSQL.
+
+When a new thread is created, the backend creates one Daytona sandbox and stores the binding in
+the current `agent_threads.daytona_sandbox_*` columns. Later runs on the same `user_id`, `thread_id`,
+and `context_version` resolve the stored sandbox directly instead of creating a replacement. If Daytona
+has already deleted or made that sandbox unavailable, the run fails with `SANDBOX_NOT_FOUND`. Clearing
+thread context stops the previous sandbox and creates a new sandbox for the new context version.
+
 ## Skills
 
 Create reusable DeepAgents skills as directories containing a `SKILL.md` file:
@@ -101,6 +111,7 @@ same `error` object.
 | `POST /v1/runs` | `run.failed` / JSON `status=failed` | `MODEL_PROVIDER_FAILED` | `true` | Model provider or LangChain model call failed. |
 | `POST /v1/runs` | `run.failed` / JSON `status=failed` | `TOOL_CALL_FAILED` | `true` | Agent tool execution failed. |
 | `POST /v1/runs` | `run.failed` / JSON `status=failed` | `DB_OPERATION_FAILED` | `true` | Database operation failed during run execution. |
+| `POST /v1/runs` | `run.failed` / JSON `status=failed` | `SANDBOX_NOT_FOUND` | `false` | Thread-bound Daytona sandbox is missing, deleted, or inaccessible. |
 | `POST /v1/runs` | `run.failed` / JSON `status=failed` | `AGENT_RUN_FAILED` | `true` | Unclassified Agent execution failure. |
 | `POST /v1/threads/{thread_id}/context` | `422` | `VALIDATION_FAILED` | `false` | Request body or path validation failed. |
 | `POST /v1/threads/{thread_id}/context` | `404` | `THREAD_NOT_FOUND` | `false` | Thread does not exist for the user. |

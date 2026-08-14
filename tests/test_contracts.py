@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -7,6 +8,7 @@ from pydantic import ValidationError
 
 from app.config import _csv_env
 from app.errors import AppError, classify_run_error, http_exception_handler, validate_image_inputs
+from app.runtime import AgentRuntime
 from app.role_prompts import load_role_prompt
 from app.retry import retry_sync
 from app.schemas import RunRequest
@@ -149,6 +151,36 @@ def test_csv_env_parses_agent_skill_paths():
 
 def test_csv_env_uses_default_for_missing_agent_skill_paths():
     assert _csv_env(None, "skills") == ["skills"]
+
+
+def test_daytona_backend_uses_composite_backend_for_local_skills(tmp_path):
+    from deepagents.backends import CompositeBackend
+
+    skills_dir = tmp_path / "skills"
+    skill_dir = skills_dir / "demo-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: Demo skill.\n---\n\n# demo-skill\n",
+        encoding="utf-8",
+    )
+    daytona_backend = object()
+    runtime = AgentRuntime(
+        SimpleNamespace(
+            agent_backend_provider="daytona",
+            daytona_api_key="test",
+            agent_filesystem_root=str(tmp_path),
+            agent_skills_paths=("skills",),
+        )
+    )
+    runtime.daytona_backend = lambda *_args: daytona_backend
+
+    backend = runtime.create_backend("user_001", "thread_001")
+
+    assert isinstance(backend, CompositeBackend)
+    assert backend.default is daytona_backend
+    assert runtime.skill_paths() == ["/skills/"]
+    assert "/skills/" in backend.routes
+    assert backend.ls("/skills/").entries[0]["path"] == "/skills/demo-skill/"
 
 
 def test_bocha_result_is_normalized_for_agent_output():

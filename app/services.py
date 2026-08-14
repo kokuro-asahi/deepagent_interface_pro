@@ -103,6 +103,7 @@ class RunService:
                 thread_id=thread_id,
                 client_message_id=request.client_message_id,
             ):
+                await _ensure_sandbox_for_new_thread(request, thread_id, context_version)
                 await to_thread(preflight_image_downloads, content)
                 result = await _agent_invoke_event(
                     self.agent.ainvoke,
@@ -271,6 +272,7 @@ class RunService:
                 thread_id=thread_id,
                 client_message_id=request.client_message_id,
             ):
+                await _ensure_sandbox_for_new_thread(request, thread_id, context_version)
                 await to_thread(preflight_image_downloads, content)
                 stream_start = perf_counter()
                 log_agent_event(
@@ -398,9 +400,18 @@ class RunService:
             }
 
     async def reset_context(self, user_id: str, thread_id: str) -> ContextResetResponse:
+        previous_thread = await to_thread(business_store.get_thread, user_id, thread_id)
         thread = await to_thread(business_store.reset_context, user_id, thread_id)
         if not thread:
             raise_thread_not_found()
+        if previous_thread:
+            await to_thread(
+                runtime.stop_thread_sandbox,
+                user_id,
+                thread_id,
+                int(previous_thread["context_version"]),
+            )
+        await _ensure_sandbox_for_context(user_id, thread_id, int(thread["context_version"]))
         return ContextResetResponse(
             user_id=user_id,
             thread_id=thread_id,
@@ -532,6 +543,20 @@ async def _agent_invoke_event(operation, messages, user_id: str, thread_id: str,
         },
     )
     return result
+
+
+async def _ensure_sandbox_for_new_thread(request: RunRequest, thread_id: str, context_version: int) -> None:
+    if request.thread_id:
+        return
+    await _ensure_sandbox_for_context(request.user_id, thread_id, context_version)
+
+
+async def _ensure_sandbox_for_context(user_id: str, thread_id: str, context_version: int) -> None:
+    if runtime.settings.agent_backend != "deepagents":
+        return
+    if runtime.settings.agent_backend_provider.strip().lower() != "daytona":
+        return
+    await to_thread(runtime.create_daytona_sandbox_for_thread, user_id, thread_id, context_version)
 
 
 def _content_summary(content: list[dict[str, Any]]) -> dict[str, Any]:

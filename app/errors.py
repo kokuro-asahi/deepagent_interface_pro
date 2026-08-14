@@ -22,6 +22,7 @@ class ErrorCode(str, Enum):
     MODEL_PROVIDER_FAILED = "MODEL_PROVIDER_FAILED"
     TOOL_CALL_FAILED = "TOOL_CALL_FAILED"
     DB_OPERATION_FAILED = "DB_OPERATION_FAILED"
+    SANDBOX_NOT_FOUND = "SANDBOX_NOT_FOUND"
     AGENT_RUN_FAILED = "AGENT_RUN_FAILED"
 
 
@@ -32,6 +33,7 @@ DEFAULT_ERROR_MESSAGES = {
     ErrorCode.MODEL_PROVIDER_FAILED: "模型服务调用失败",
     ErrorCode.TOOL_CALL_FAILED: "工具调用失败",
     ErrorCode.DB_OPERATION_FAILED: "数据存储失败",
+    ErrorCode.SANDBOX_NOT_FOUND: "线程绑定的沙盒不存在",
     ErrorCode.AGENT_RUN_FAILED: "Agent 执行失败",
 }
 

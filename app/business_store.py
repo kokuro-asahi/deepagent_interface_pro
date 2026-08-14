@@ -55,6 +55,12 @@ class BusinessStore:
                     agent_role TEXT,
                     context_version INTEGER NOT NULL DEFAULT 1,
                     last_sequence INTEGER NOT NULL DEFAULT 0,
+                    daytona_sandbox_id TEXT,
+                    daytona_sandbox_name TEXT,
+                    daytona_sandbox_status TEXT,
+                    daytona_sandbox_metadata JSONB,
+                    daytona_sandbox_created_at TIMESTAMPTZ,
+                    daytona_sandbox_stopped_at TIMESTAMPTZ,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     UNIQUE (user_id, thread_id)
@@ -146,7 +152,38 @@ class BusinessStore:
             conn.execute("ALTER TABLE api_request_logs ADD COLUMN IF NOT EXISTS user_id TEXT")
             conn.execute("ALTER TABLE api_request_logs ADD COLUMN IF NOT EXISTS thread_id TEXT")
             conn.execute("ALTER TABLE api_request_logs ADD COLUMN IF NOT EXISTS client_message_id TEXT")
+            conn.execute("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS daytona_sandbox_id TEXT")
+            conn.execute("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS daytona_sandbox_name TEXT")
+            conn.execute("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS daytona_sandbox_status TEXT")
+            conn.execute("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS daytona_sandbox_metadata JSONB")
+            conn.execute("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS daytona_sandbox_created_at TIMESTAMPTZ")
+            conn.execute("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS daytona_sandbox_stopped_at TIMESTAMPTZ")
             conn.execute("ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS message_order INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                """
+                DO $$
+                BEGIN
+                    IF to_regclass('agent_sandboxes') IS NOT NULL THEN
+                        UPDATE agent_threads AS threads
+                        SET
+                            daytona_sandbox_id = sandboxes.provider_sandbox_id,
+                            daytona_sandbox_name = sandboxes.provider_sandbox_name,
+                            daytona_sandbox_status = sandboxes.status,
+                            daytona_sandbox_metadata = sandboxes.metadata,
+                            daytona_sandbox_created_at = sandboxes.created_at,
+                            daytona_sandbox_stopped_at = sandboxes.stopped_at,
+                            updated_at = now()
+                        FROM agent_sandboxes AS sandboxes
+                        WHERE threads.user_id = sandboxes.user_id
+                            AND threads.thread_id = sandboxes.thread_id
+                            AND threads.context_version = sandboxes.context_version
+                            AND sandboxes.provider = 'daytona'
+                            AND sandboxes.status = 'active';
+                    END IF;
+                END $$;
+                """
+            )
+            conn.execute("DROP TABLE IF EXISTS agent_sandboxes")
             conn.execute(
                 """
                 UPDATE agent_messages
@@ -308,6 +345,92 @@ class BusinessStore:
             )
             conn.commit()
 
+    def save_thread_sandbox(
+        self,
+        user_id: str,
+        thread_id: str,
+        context_version: int,
+        provider_sandbox_id: str,
+        provider_sandbox_name: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                UPDATE agent_threads
+                SET
+                    daytona_sandbox_id = %s,
+                    daytona_sandbox_name = %s,
+                    daytona_sandbox_status = 'active',
+                    daytona_sandbox_metadata = %s,
+                    daytona_sandbox_created_at = now(),
+                    daytona_sandbox_stopped_at = NULL,
+                    updated_at = now()
+                WHERE user_id = %s
+                    AND thread_id = %s
+                    AND context_version = %s
+                RETURNING
+                    user_id, thread_id, context_version,
+                    daytona_sandbox_id, daytona_sandbox_name,
+                    daytona_sandbox_status, daytona_sandbox_metadata
+                """,
+                (
+                    provider_sandbox_id,
+                    provider_sandbox_name,
+                    Jsonb(metadata or {}),
+                    user_id,
+                    thread_id,
+                    context_version,
+                ),
+            ).fetchone()
+            conn.commit()
+            return row
+
+    def get_thread_sandbox(
+        self,
+        user_id: str,
+        thread_id: str,
+        context_version: int,
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            return conn.execute(
+                """
+                SELECT
+                    user_id, thread_id, context_version,
+                    daytona_sandbox_id, daytona_sandbox_name,
+                    daytona_sandbox_status, daytona_sandbox_metadata
+                FROM agent_threads
+                WHERE user_id = %s
+                    AND thread_id = %s
+                    AND context_version = %s
+                    AND daytona_sandbox_status = 'active'
+                    AND daytona_sandbox_id IS NOT NULL
+                """,
+                (user_id, thread_id, context_version),
+            ).fetchone()
+
+    def stop_thread_sandbox(
+        self,
+        user_id: str,
+        thread_id: str,
+        context_version: int,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                UPDATE agent_threads
+                SET
+                    daytona_sandbox_status = 'stopped',
+                    daytona_sandbox_stopped_at = %s,
+                    updated_at = now()
+                WHERE user_id = %s
+                    AND thread_id = %s
+                    AND context_version = %s
+                """,
+                (datetime.now(timezone.utc), user_id, thread_id, context_version),
+            )
+            conn.commit()
+
     def get_run_by_client_message(self, user_id: str, client_message_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
             return conn.execute(
@@ -323,7 +446,10 @@ class BusinessStore:
         with self.connection() as conn:
             return conn.execute(
                 """
-                SELECT user_id, thread_id, checkpoint_thread_id, agent_role, context_version, last_sequence
+                SELECT
+                    user_id, thread_id, checkpoint_thread_id, agent_role, context_version, last_sequence,
+                    daytona_sandbox_id, daytona_sandbox_name,
+                    daytona_sandbox_status, daytona_sandbox_metadata
                 FROM agent_threads
                 WHERE user_id = %s AND thread_id = %s
                 """,
@@ -345,7 +471,10 @@ class BusinessStore:
                 VALUES (%s, %s, %s, %s, 1)
                 ON CONFLICT (user_id, thread_id) DO UPDATE
                 SET updated_at = now()
-                RETURNING user_id, thread_id, checkpoint_thread_id, agent_role, context_version, last_sequence
+                RETURNING
+                    user_id, thread_id, checkpoint_thread_id, agent_role, context_version, last_sequence,
+                    daytona_sandbox_id, daytona_sandbox_name,
+                    daytona_sandbox_status, daytona_sandbox_metadata
                 """,
                 (user_id, new_thread_id, checkpoint_thread_id, agent_role),
             ).fetchone()
@@ -504,9 +633,18 @@ class BusinessStore:
                 SET
                     context_version = context_version + 1,
                     checkpoint_thread_id = %s || ':' || %s || ':v' || (context_version + 1)::text,
+                    daytona_sandbox_id = NULL,
+                    daytona_sandbox_name = NULL,
+                    daytona_sandbox_status = NULL,
+                    daytona_sandbox_metadata = NULL,
+                    daytona_sandbox_created_at = NULL,
+                    daytona_sandbox_stopped_at = NULL,
                     updated_at = now()
                 WHERE user_id = %s AND thread_id = %s
-                RETURNING user_id, thread_id, checkpoint_thread_id, context_version, last_sequence
+                RETURNING
+                    user_id, thread_id, checkpoint_thread_id, context_version, last_sequence,
+                    daytona_sandbox_id, daytona_sandbox_name,
+                    daytona_sandbox_status, daytona_sandbox_metadata
                 """,
                 (user_id, thread_id, user_id, thread_id),
             ).fetchone()

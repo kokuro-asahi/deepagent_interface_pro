@@ -16,11 +16,18 @@ class AgentClient:
         self.settings = settings
         self._agent = None
 
-    def _ensure_agent(self) -> Any:
+    def _ensure_agent(
+        self,
+        user_id: str | None = None,
+        thread_id: str | None = None,
+        context_version: int = 1,
+    ) -> Any:
         if self.settings.agent_backend == "echo":
             return None
         if self.settings.agent_backend != "deepagents":
             raise ValueError(f"Unsupported AGENT_BACKEND: {self.settings.agent_backend}")
+        if user_id and thread_id:
+            return runtime.agent_for_thread(user_id, thread_id, context_version)
         if runtime.agent is None:
             runtime.start()
         return runtime.agent
@@ -39,7 +46,7 @@ class AgentClient:
                 "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
             }
 
-        agent = self._ensure_agent()
+        agent = self._ensure_agent(user_id, thread_id, context_version)
         result = await to_thread(
             agent.invoke,
             {"messages": messages},
@@ -71,7 +78,7 @@ class AgentClient:
                 yield {"type": "text", "text": chunk}
             return
 
-        agent = self._ensure_agent()
+        agent = self._ensure_agent(user_id, thread_id, context_version)
         stream = agent.stream(
             {"messages": messages},
             runtime.config(user_id, thread_id, context_version),
